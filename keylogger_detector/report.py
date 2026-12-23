@@ -11,10 +11,15 @@ CANNOT_SEE = [
     "kernel rootkits and kernel modules that hook the keyboard or hide processes",
     "browser extensions and scripts inside web pages",
     "hardware keyloggers in a cable, port, adapter or keyboard",
-    "anything that was not running, or not holding a device, at the moment of the scan",
+    "anything that was not running, or not holding a device, at the moment of the scan, "
+    "or a reader that keeps moving between processes",
+    "a device kept open outside the file table (io_uring, a file passed through a "
+    "socket), raw USB access, eBPF programs and reading from a terminal",
     "other ways to start or to capture: shell start files, ~/.xprofile, cron.hourly "
     "and similar folders, at jobs, packaged units under /usr/lib, LD_AUDIT, debuggers "
     "attached to a program, terminal and input method plugins",
+    "commands built from variables, substitutions or encoded text, and accounts that "
+    "are not listed in /etc/passwd",
 ]
 
 

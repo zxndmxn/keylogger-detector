@@ -4,7 +4,9 @@ import os
 
 from .devices import EXPECTED, REMAPPERS
 from .processes import split_preload
-from .system import odd_place
+from .system import worst_place
+
+MOST = 64       # libraries looked at per list; more than that is not a normal setup
 
 
 def score(host, library, global_file=False, process=None):
@@ -19,7 +21,7 @@ def score(host, library, global_file=False, process=None):
                                   "program, which is how some browsers load their own sandbox."
         return max(base, 40), "A bare or relative name: which file loads depends on the search " \
                               "path or the current folder."
-    place = odd_place(library)
+    place = worst_place(host, library)
     if place and place[0] >= 50:
         return 90, f"The library {place[1]}."
     if not os.path.exists(host.path(view + os.path.normpath(library))):
@@ -40,6 +42,12 @@ def score(host, library, global_file=False, process=None):
                           "without admin rights." + extra
 
 
+def capped(libraries, report):
+    if len(libraries) > MOST:
+        report.skip("preload", f"a list names more than {MOST} libraries; the rest were not looked at")
+    return libraries[:MOST]
+
+
 def check(host, processes, report):
     try:
         text = host.text("/etc/ld.so.preload")
@@ -48,15 +56,17 @@ def check(host, processes, report):
     except OSError as error:
         report.skip("/etc/ld.so.preload", f"could not be read ({error.strerror or error})")
     else:
-        for line in text.splitlines():
-            for library in split_preload(line.split("#")[0]):
+        if len(text.splitlines()) > MOST:
+            report.skip("/etc/ld.so.preload", f"only its first {MOST} lines were looked at")
+        for line in text.splitlines()[:MOST]:
+            for library in capped(split_preload(line.split("#")[0]), report):
                 points, reason = score(host, library, global_file=True)
                 report.add("preload", points, f"/etc/ld.so.preload: {library}",
                            f"Loaded into every program on this host. {reason}")
 
     users = {}
     for process in processes:
-        for library in process.preload:
+        for library in capped(process.preload, report):
             points, reason = score(host, library, process=process)
             users.setdefault((library, points, reason), []).append(process)
     for (library, points, reason), loaded in sorted(users.items()):

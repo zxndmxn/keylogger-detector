@@ -2,7 +2,8 @@
 
 import os
 
-from .system import odd_place
+from .processes import CODE_OPTIONS
+from .system import odd_place, worst_place
 
 # Program file name: what it normally does with input devices.
 EXPECTED = {
@@ -33,6 +34,8 @@ def describe(host, device):
         return "uinput", "inject"
     if device == "/dev/input/mice" or name.startswith(("mouse", "js")):
         return name, "other"
+    if name.startswith(("usbmon", "serio_raw")):
+        return name, "unknown"
     hidraw = name.startswith("hidraw")
     base = f"/sys/class/{'hidraw' if hidraw else 'input'}/{name}/device"
     try:
@@ -65,30 +68,36 @@ def score(host, process):
     else:
         risk = "uinput lets a program type and click as you; it does not read keys."
 
+    if process.renamed:
+        risk += " It opened a device file under another path."
     if not process.exe:
         return 60, f"{holds}. {risk} The program file could not be read."
-    program = process.program
+    # Judge the file that really runs: a link can carry any name.
+    program = host.resolve(process.program)
     name = os.path.basename(program)
     if process.deleted:
         return 90, f"{holds}. {risk} Its program file has been deleted or replaced on disk " \
                    "(an update does this too: restart it and scan again)."
     trusted = process.exe_verified and not process.inline and not process.extra_code \
-        and (not process.script or process.script_verified) \
+        and not process.renamed and (not process.script or process.script_verified) \
         and host.system_owned(program) and host.system_owned(process.exe)
-    if trusted and name in EXPECTED:
+    borrowed = _borrowed_code(host, process) if trusted and name in EXPECTED.keys() | REMAPPERS else ""
+    if trusted and not borrowed and name in EXPECTED:
         return 5, f"{holds}. Expected: {EXPECTED[name]}."
-    if trusted and name in REMAPPERS:
+    if trusted and not borrowed and name in REMAPPERS:
         return 15, f"{holds}. Expected if you installed it: {name} is an input remapper, " \
                    "which reads or rewrites keys by design."
 
-    place = odd_place(program)
+    place = worst_place(host, process.program)
     if process.inline:
         points, why = 60, f"It is {os.path.basename(process.exe)} running a module, inline code " \
                           "or options this tool does not know, so no script file can be checked."
     elif place and place[0] >= 50:
-        points, why = 90, f"{program} {place[1]}."
+        points, why = 90, f"{process.program} {place[1]}."
     elif process.extra_code:
         points, why = 60, f"{program} is run with an option or startup files that load other code."
+    elif borrowed:
+        points, why = 60, f"{program} is a known reader, but {borrowed}."
     elif trusted:
         points, why = 40, f"{program} is a system file, but not a known input reader."
     else:
@@ -99,6 +108,36 @@ def score(host, process):
     elif kinds <= {"other", "inject"}:
         points -= 30
     return points, f"{holds}. {risk} {why}"
+
+
+def _borrowed_code(host, process):
+    """Why a known reader may be running someone else's code, or ""."""
+    for variable, value in sorted(process.loads_env.items()):
+        if variable in CODE_OPTIONS:
+            return f"{variable} is set, which loads other code"
+        folders = [item for item in value.split(":") if item]
+        if any(not item.startswith("/") or os.path.exists(host.path(item))
+               and not host.system_owned(item) for item in folders):
+            return f"{variable} points where code can be added without admin rights"
+    if process.sandboxed:
+        return ""
+    try:
+        maps = host.text(f"/proc/{process.pid}/maps", 8 * 1024 * 1024)
+    except (FileNotFoundError, ProcessLookupError):
+        return ""
+    except OSError:
+        return "the code it has loaded could not be read"
+    for line in maps.splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 6 or "x" not in parts[1] or not parts[5].startswith("/"):
+            continue
+        path = parts[5].removesuffix(" (deleted)")
+        if path.startswith(("/dev/zero", "/memfd:", "/SYSV", "/[")):
+            continue
+        place = odd_place(path)
+        if place and place[0] >= 50 or os.path.isfile(host.path(path)) and not host.system_owned(path):
+            return f"it has loaded code from {path}"
+    return ""
 
 
 def check(host, processes, report):

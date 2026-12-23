@@ -22,7 +22,7 @@ class FakeHost(unittest.TestCase):
         old = os.umask(0o022)
         self.addCleanup(os.umask, old)
         self.root = tempfile.mkdtemp(dir=BASE)
-        self.addCleanup(self._remove)
+        self.addCleanup(self._remove, self.root)
         self.host = Host(self.root, trusted_uid=os.getuid())
         # The folders above the fake root are not part of the fake system.
         self.host.system_owned = self._system_owned
@@ -31,18 +31,21 @@ class FakeHost(unittest.TestCase):
         self.write("/etc/passwd", "root:x:0:0::/root:/usr/sbin/nologin\n"
                                   f"sam:x:{ME}:{ME}::/home/sam:/bin/bash\n")
         os.makedirs(self.root + "/root")
+        self.write("/proc/2/comm", "kthreadd\n")    # the real host's process list
 
     def _system_owned(self, path):
-        return os.path.exists(self.root + path) and not path.startswith(("/home/", "/tmp/")) \
-            and path not in self.unprotected
+        real = os.path.realpath(self.root + path)      # follows links, as the real check does
+        inside = real[len(self.root):]
+        return real.startswith(self.root + "/") and os.path.exists(real) \
+            and not inside.startswith(("/home/", "/tmp/")) and inside not in self.unprotected
 
-    def _remove(self):
-        for folder, names, _ in os.walk(self.root):
+    def _remove(self, root):
+        for folder, names, _ in os.walk(root):
             for name in names:
                 path = os.path.join(folder, name)
                 if not os.path.islink(path):
                     os.chmod(path, 0o755)
-        shutil.rmtree(self.root)
+        shutil.rmtree(root)
 
     def write(self, path, text="", mode=None):
         full = self.root + path

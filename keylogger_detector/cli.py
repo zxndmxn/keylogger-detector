@@ -22,7 +22,9 @@ RESET = "\x1b[0m"
 def clean(text, limit=600):
     """Make untrusted text safe to print: no control, format or bidi characters."""
     text = "".join(c if c.isprintable() else "?" for c in str(text))
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+    if len(text) <= limit:
+        return text
+    return text[:limit // 2] + "…" + text[-(limit // 2 - 1):]     # keep the file name too
 
 
 def use_color(stream, no_color):
