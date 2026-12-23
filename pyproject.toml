@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "keylogger-detector"
-version = "0.1.0"
+version = "0.1.1"
 description = "Find signs that something on a Linux host is reading the keyboard."
 readme = "README.md"
 license = { text = "MIT" }

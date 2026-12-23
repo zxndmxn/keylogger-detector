@@ -1,14 +1,15 @@
 """One pass over /proc: who holds input devices, and who has LD_PRELOAD set.
 
 Only the LD_PRELOAD value is taken from a process environment. Nothing else from
-it is kept, and command lines are used only to find the script an interpreter runs.
+it is kept. Command lines are used only to find the script an interpreter runs,
+and an argument is kept only if it is an existing file.
 """
 
 import os
 import re
 from dataclasses import dataclass, field
 
-from .system import INTERPRETER
+from .arguments import INTERPRETER, parse
 
 DEVICE = re.compile(r"^/dev/(input/(event|mouse|js)\d+|input/mice|uinput|hidraw\d+)$")
 GONE = (FileNotFoundError, ProcessLookupError)
@@ -22,7 +23,9 @@ class Process:
     exe_verified: bool = False  # the path on disk is the file that is running
     deleted: bool = False
     script: str = ""            # for interpreters
-    inline: bool = False        # interpreter running a module or inline code
+    inline: bool = False        # interpreter whose script cannot be identified
+    extra_code: bool = False    # interpreter told to load code besides the script
+    script_verified: bool = False   # the process sees the same script file as we do
     sandboxed: bool = False     # sees a different filesystem: container or app sandbox
     devices: set = field(default_factory=set)
     preload: list = field(default_factory=list)
@@ -140,18 +143,27 @@ def _find_script(host, base, process):
     try:
         args = host.read(f"{base}/cmdline", 4 * 1024 * 1024).split(b"\0")[1:]
     except OSError:
-        args = []
-    for raw in args:
-        arg = raw.decode("utf-8", "replace")
-        if arg.startswith(("-c", "-m", "-e")) or arg == "-":
-            break
-        if not arg or arg.startswith("-"):
-            continue
-        if not arg.startswith("/"):
-            try:
-                arg = os.path.normpath(os.path.join(host.readlink(f"{base}/cwd"), arg))
-            except OSError:
-                break
-        process.script = arg
+        process.inline = True
         return
-    process.inline = True
+    if args and not args[-1]:
+        args.pop()
+    run = parse(os.path.basename(process.exe), [a.decode("utf-8", "replace") for a in args])
+    process.extra_code = run.extra
+    script = run.script
+    if script and not script.startswith("/"):
+        try:
+            script = os.path.join(host.readlink(f"{base}/cwd"), script)
+        except OSError:
+            script = ""
+    if script:
+        script = os.path.normpath(script)
+    # Never keep an argument that is not a file: it may be a secret.
+    if not script or not (host.is_file(f"{base}/root{script}") or host.is_file(script)):
+        process.inline = True
+        return
+    process.script = script
+    try:
+        theirs, ours = os.stat(host.path(f"{base}/root{script}")), os.stat(host.path(script))
+        process.script_verified = (theirs.st_dev, theirs.st_ino) == (ours.st_dev, ours.st_ino)
+    except OSError:
+        pass

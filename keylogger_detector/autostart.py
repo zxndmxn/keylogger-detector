@@ -1,24 +1,35 @@
 """Autostart entries that run something from an odd place.
 
 Looks only in the standard autostart, systemd and cron locations. Command lines
-are never printed, only the path that makes an entry stand out.
+are never printed: only a path that is an existing file.
 """
 
 import os
 import re
 import shlex
+import stat
 import subprocess
 from dataclasses import dataclass
 
+from .arguments import INTERPRETER, parse
 from .preload import score as preload_score
 from .processes import split_preload
-from .system import INTERPRETER, odd_place
+from .system import odd_place
 
 OPERATORS = set("();<>|&")
-# Commands that run another command: name -> arguments of their own before it.
-WRAPPERS = {"env": 0, "nohup": 0, "setsid": 0, "exec": 0, "nice": 0, "ionice": 0,
-            "stdbuf": 0, "sudo": 0, "timeout": 1, "flock": 1, "chrt": 1, "then": 0,
-            "do": 0, "else": 0, "if": 0, "!": 0}
+# Commands that run another command:
+# name -> (arguments of their own before it, options whose value is the next argument).
+WRAPPERS = {
+    "env": (0, {"-u", "--unset", "-C", "--chdir"}),
+    "sudo": (0, {"-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t", "-U", "-D",
+                 "--user", "--group", "--chdir"}),
+    "nice": (0, {"-n", "--adjustment"}),
+    "ionice": (0, {"-c", "-n", "-p", "--class", "--classdata"}),
+    "timeout": (1, {"-s", "-k", "--signal", "--kill-after"}),
+    "flock": (1, {"-w", "-E", "--timeout", "--conflict-exit-code"}),
+    "stdbuf": (0, {"-i", "-o", "-e"}), "exec": (0, {"-a"}), "chrt": (1, set()),
+    **{name: (0, set()) for name in ("nohup", "setsid", "then", "do", "else", "if", "!")},
+}
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 
 
@@ -52,42 +63,45 @@ def commands(line, depth=0):
 
     paths, libraries = [], []
     for words in segments:
-        skip, index = 0, 0
+        skip, options, index = 0, set(), 0
         while index < len(words):
             word = words[index]
             index += 1
+            name = os.path.basename(word)
             if word.startswith("LD_PRELOAD="):
                 libraries += split_preload(word[11:])
+            elif word in options:
+                index += 1
             elif ASSIGNMENT.match(word) or word.startswith("-"):
                 continue
             elif skip:
                 skip -= 1
-            elif word.isdigit():       # the value of an option such as nice -n 5
+            elif word.isdigit():
                 continue
-            elif os.path.basename(word) in WRAPPERS:
-                skip = WRAPPERS[os.path.basename(word)]
+            elif name in WRAPPERS:
+                skip, options = WRAPPERS[name]
             else:
                 paths.append(word)
-                if INTERPRETER.match(os.path.basename(word)):
-                    inner_paths, inner_libraries = _argument(words[index:], depth)
+                if INTERPRETER.match(name):
+                    inner_paths, inner_libraries = _interpreter(name, words[index:], depth)
                     paths += inner_paths
                     libraries += inner_libraries
                 break
     return paths, libraries
 
 
-def _argument(args, depth):
-    """What an interpreter runs: its script, or the string after -c."""
-    for number, arg in enumerate(args):
-        if re.match(r"^-[a-z]*c$", arg):
-            if number + 1 < len(args) and depth < 3:
-                return commands(args[number + 1], depth + 1)
-            break
-        if arg in ("-m", "-e"):
-            break
-        if not arg.startswith("-"):
-            return [arg], []
-    return [], []
+def _interpreter(name, args, depth):
+    """Files an interpreter is told to run or load, and preloads in a shell's -c string."""
+    run = parse(name, args)
+    paths, libraries = list(run.loads), []
+    if run.script:
+        paths.append(run.script)
+    if run.command and depth < 3:
+        inner, libraries = commands(run.command, depth + 1)
+        paths += inner
+    if not run.sure:    # cannot tell which is the script, so look at every argument
+        paths += args
+    return paths, libraries
 
 
 def desktop_commands(text):
@@ -135,14 +149,14 @@ def cron_commands(text, has_user):
             continue
         fields = (1 if line.startswith("@") else 5) + (1 if has_user else 0)
         parts = line.split(None, fields)
-        if len(parts) > fields:
-            lines.append(parts[fields])
+        if len(parts) > fields:     # what follows an unescaped % is input, not a command
+            lines.append(re.split(r"(?<!\\)%", parts[fields])[0])
     return lines, libraries
 
 
 def _inspect(host, report, source, lines, libraries, home):
     """Add findings for one entry."""
-    seen = {}
+    seen, gone = {}, {}
     for line in lines:
         paths, found = commands(line)
         libraries = libraries + found
@@ -153,16 +167,34 @@ def _inspect(host, report, source, lines, libraries, home):
                 continue
             path = os.path.normpath(path)
             place = odd_place(path)
-            if host.world_writable(path) and not os.path.isdir(host.path(path)):
-                seen[path] = 70, "can be rewritten by any user"
-            elif place:
-                seen[path] = place
+            try:
+                mode = os.stat(host.path(path)).st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                if place:       # it may not be a path at all, so it is not printed
+                    gone[place[0]] = "a temporary folder" if place[0] >= 80 else "a hidden folder"
+                continue
+            except OSError:
+                report.skip("autostart", f"something {source} names could not be examined")
+                continue
+            if stat.S_ISREG(mode):
+                if mode & 0o002:
+                    seen[path] = 70, "can be rewritten by any user"
+                elif place:
+                    seen[path] = place
     for path, (points, why) in sorted(seen.items()):
-        missing = "" if os.path.exists(host.path(path)) else " Nothing is there now."
-        report.add("autostart", points, f"{source} runs {path}", f"The target {why}.{missing}")
+        report.add("autostart", points, f"{source} runs {path}", f"The target {why}.")
+    for points, where in sorted(gone.items()):
+        report.add("autostart", points, f"{source} names a missing file in {where}",
+                   "Nothing is there now. The name is not shown, because it could be part of a "
+                   "command: read the entry yourself.")
     for library in sorted(set(libraries)):
         points, reason = preload_score(host, library)
-        report.add("preload", points, f"{source} sets LD_PRELOAD {library}", reason)
+        if library.startswith("/") and host.is_file(library):
+            report.add("preload", points, f"{source} sets LD_PRELOAD {library}", reason)
+        else:           # the entry is a command line, so the value could be anything
+            report.add("preload", max(points, 30), f"{source} sets LD_PRELOAD to something "
+                       "that is not a file here", "A missing file or a bare name. It is not shown: "
+                       "read the entry yourself.")
 
 
 def _entries(host, report, folder):
@@ -212,8 +244,8 @@ def own_crontab():
     return "" if b"no crontab for" in result.stderr else None
 
 
-def check(host, users, others, report, is_root, crontab=own_crontab):
-    """users: accounts to read. others: accounts that could not be."""
+def check(host, users, uid, report, crontab=own_crontab):
+    """Every place an entry can be. Whatever cannot be read goes in the report."""
     for path in _entries(host, report, "/etc/xdg/autostart"):
         if path.endswith(".desktop") and (text := _read(host, report, path)) is not None:
             _inspect(host, report, path, desktop_commands(text), [], None)
@@ -229,21 +261,58 @@ def check(host, users, others, report, is_root, crontab=own_crontab):
         else:
             _inspect(host, report, path, *cron_commands(text, has_user=True), None)
 
+    homes, closed = set(), 0
     for user in users:
+        if user.home in homes:
+            continue
+        homes.add(user.home)
+        if user.uid != uid and _closed(host, user.home):
+            closed += 1
+            continue
         for path in _entries(host, report, f"{user.home}/.config/autostart"):
             if path.endswith(".desktop") and (text := _read(host, report, path)) is not None:
                 _inspect(host, report, path, desktop_commands(text), [], user.home)
         _units(host, report, f"{user.home}/.config/systemd/user", user.home)
-        if is_root:
-            path = f"/var/spool/cron/crontabs/{user.name}"
-            text = _read(host, report, path)
-        else:
-            path = f"crontab of {user.name}"
-            text = crontab()
-            if text is None:
-                report.skip("autostart", f"the {path} could not be read")
-        if text:
-            _inspect(host, report, path, *cron_commands(text, has_user=False), user.home)
+    if closed:
+        report.skip("autostart", f"autostart folders of {closed} other account(s) need root")
+    _crontabs(host, users, uid, report, crontab)
 
+
+def _closed(host, home):
+    """True if we are not allowed to look for autostart folders in this home."""
+    for folder in (".config/autostart", ".config/systemd/user"):
+        try:
+            host.listdir(f"{home}/{folder}")
+        except PermissionError:
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def _crontabs(host, users, uid, report, crontab):
+    """Root reads every file in the spool. Others can only read their own."""
+    spool = "/var/spool/cron/crontabs"
+    homes = {user.name: user.home for user in users}
+    if uid == 0:
+        for path in _entries(host, report, spool):
+            text = _read(host, report, path)
+            if text:
+                _inspect(host, report, path, *cron_commands(text, has_user=False),
+                         homes.get(os.path.basename(path)))
+        return
+    mine = next((user for user in users if user.uid == uid), None)
+    text = crontab()
+    if text is None:
+        report.skip("autostart", "your own crontab could not be read")
+    elif text and mine:
+        _inspect(host, report, f"crontab of {mine.name}",
+                 *cron_commands(text, has_user=False), mine.home)
+    try:
+        others = [name for name in host.listdir(spool) if not mine or name != mine.name]
+    except FileNotFoundError:
+        return
+    except OSError:
+        others = True
     if others:
-        report.skip("autostart", f"entries of {len(others)} other account(s) need root")
+        report.skip("autostart", f"other accounts' crontabs in {spool} need root")

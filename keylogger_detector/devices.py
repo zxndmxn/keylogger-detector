@@ -72,8 +72,9 @@ def score(host, process):
     if process.deleted:
         return 90, f"{holds}. {risk} Its program file has been deleted or replaced on disk " \
                    "(an update does this too: restart it and scan again)."
-    trusted = process.exe_verified and not process.inline and host.system_owned(program) \
-        and host.system_owned(process.exe)
+    trusted = process.exe_verified and not process.inline and not process.extra_code \
+        and (not process.script or process.script_verified) \
+        and host.system_owned(program) and host.system_owned(process.exe)
     if trusted and name in EXPECTED:
         return 5, f"{holds}. Expected: {EXPECTED[name]}."
     if trusted and name in REMAPPERS:
@@ -82,10 +83,12 @@ def score(host, process):
 
     place = odd_place(program)
     if process.inline:
-        points, why = 60, f"It is {os.path.basename(process.exe)} running a module or inline code, " \
-                          "so no script file can be checked."
+        points, why = 60, f"It is {os.path.basename(process.exe)} running a module, inline code " \
+                          "or options this tool does not know, so no script file can be checked."
     elif place and place[0] >= 50:
         points, why = 90, f"{program} {place[1]}."
+    elif process.extra_code:
+        points, why = 60, f"{program} is run with an option or startup files that load other code."
     elif trusted:
         points, why = 40, f"{program} is a system file, but not a known input reader."
     else:

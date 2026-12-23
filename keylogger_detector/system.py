@@ -1,7 +1,6 @@
 """Read-only access to the host. `root` is "/" except in tests."""
 
 import os
-import re
 import stat
 
 MAX_FILE = 256 * 1024
@@ -46,6 +45,9 @@ class Host:
     def text(self, path, limit=MAX_FILE):
         return self.read(path, limit).decode("utf-8", "replace")
 
+    def is_file(self, path):
+        return os.path.isfile(self.path(path))
+
     def system_owned(self, path):
         """True if only the system can change this file or any folder above it."""
         try:
@@ -82,5 +84,3 @@ def odd_place(path):
         return 15, f"is under {hidden[0]}, a hidden folder that per-user software normally uses"
     return None
 
-
-INTERPRETER = re.compile(r"^(python[\d.]*|perl[\d.]*|ruby[\d.]*|node|nodejs|bash|sh|dash|zsh)$")

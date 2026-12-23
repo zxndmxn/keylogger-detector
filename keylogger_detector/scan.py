@@ -8,16 +8,14 @@ from .system import Host
 
 
 def accounts(host, report):
-    """Root and the people with a login shell."""
+    """Every account. Service accounts can have crontabs and autostart entries too."""
     found = []
     try:
         for line in host.text("/etc/passwd", 4 * 1024 * 1024).splitlines():
             parts = line.split(":")
             if len(parts) < 7 or not parts[2].isdigit():
                 continue
-            uid = int(parts[2])
-            if (uid == 0 or 1000 <= uid < 65534) and not parts[6].endswith(("nologin", "false")):
-                found.append(autostart.User(parts[0], uid, parts[5]))
+            found.append(autostart.User(parts[0], int(parts[2]), parts[5]))
     except OSError:
         report.skip("autostart", "/etc/passwd could not be read, so no home folders were checked")
     return found
@@ -34,11 +32,9 @@ def scan(host=None, uid=None, session=None, crontab=autostart.own_crontab):
     preload.check(host, found, report)
 
     everyone = accounts(host, report)
-    mine = everyone if uid == 0 else [u for u in everyone if u.uid == uid]
-    if everyone and not mine:
+    if everyone and not any(u.uid == uid for u in everyone):
         report.skip("autostart", "your account was not found in /etc/passwd")
-    others = [u for u in everyone if u not in mine]
-    autostart.check(host, mine, others, report, uid == 0, crontab)
+    autostart.check(host, everyone, uid, report, crontab)
 
     if session == "x11":
         report.notes.append("this is an X11 session: any program in it can read your keys "

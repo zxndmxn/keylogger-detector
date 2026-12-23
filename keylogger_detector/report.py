@@ -13,7 +13,7 @@ CANNOT_SEE = [
     "hardware keyloggers in a cable, port, adapter or keyboard",
     "anything that was not running, or not holding a device, at the moment of the scan",
     "other ways to start or to capture: shell start files, ~/.xprofile, cron.hourly "
-    "and similar folders, packaged units under /usr/lib, LD_AUDIT, debuggers "
+    "and similar folders, at jobs, packaged units under /usr/lib, LD_AUDIT, debuggers "
     "attached to a program, terminal and input method plugins",
 ]
 

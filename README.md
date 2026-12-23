@@ -20,8 +20,6 @@ Not checked
 
 (Made-up example. The Notes and "This tool cannot see" sections are cut.)
 
-By [zxndmxn](https://github.com/zxndmxn) · [kamas.dev](https://kamas.dev)
-
 A command-line tool that asks whether anything on a Linux host is reading the
 keyboard, and gives a reason for everything it lists.
 
@@ -76,7 +74,17 @@ A script that needs to know whether the scan was complete should read
 | Autostart | XDG autostart, systemd units in `/etc/systemd` and `~/.config/systemd/user`, `/etc/crontab`, `/etc/cron.d`, `/etc/rc.local` and user crontabs, for programs in `/tmp`, `/dev/shm`, hidden folders or files anyone can rewrite |
 
 From a process environment only the `LD_PRELOAD` value is kept. Command lines
-are never printed.
+are never printed, only a path that is an existing file. An autostart entry that
+names a missing file in a temporary or hidden folder is reported without the
+name.
+
+For a script run by Python, a shell, Perl, Ruby or Node, the script is trusted
+only if every option before it is understood. Otherwise it counts as inline
+code.
+
+Run as root, it reads every account's autostart folders and every file in
+`/var/spool/cron/crontabs`. Without root, whatever cannot be read is listed
+under `Not checked`.
 
 ## Scores
 
@@ -118,12 +126,16 @@ A suspicious preload inside a program that handles input is raised to at least 8
 - anything that was not running, or not holding a device, at the moment of the
   scan
 - other ways to start or to capture: shell start files, ~/.xprofile,
-  cron.hourly and similar folders, packaged units under /usr/lib, LD_AUDIT,
-  debuggers attached to a program, terminal and input method plugins
+  cron.hourly and similar folders, at jobs, packaged units under /usr/lib,
+  LD_AUDIT, debuggers attached to a program, terminal and input method plugins
 
 ## Other limits
 
 - It is a snapshot. A program that opens a device later is not caught.
+- Input devices are recognized by their usual names under `/dev`. A device file
+  created under another path (this needs root) is not recognized.
+- Environment variables that make an interpreter load other code, such as
+  `PYTHONPATH` or `NODE_OPTIONS`, are not checked.
 - A known desktop program that has been made to misbehave from the inside, for
   example by a plugin or a script it loads, still shows as expected.
 - A process can change its own name and command line. For scripts run by an
@@ -145,8 +157,9 @@ variable or config file sets it.
 
 - Small, single-purpose, works end to end before it grows.
 - Tests for the core logic. No telemetry.
-- Use only on systems you own or are authorized to test.
 
-## License
+---
 
-MIT
+Use it only on systems you own or are authorized to test.
+
+By [zxndmxn](https://github.com/zxndmxn) · [kamas.dev](https://kamas.dev) · [MIT](LICENSE)

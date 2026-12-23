@@ -56,11 +56,13 @@ class FakeHost(unittest.TestCase):
         os.makedirs(os.path.dirname(self.root + path), exist_ok=True)
         os.symlink(target, self.root + path)
 
-    def process(self, pid, exe, devices=(), env=(), args=(), name=None, make_exe=True):
+    def process(self, pid, exe, devices=(), env=(), args=(), name=None, make_exe=True, root=""):
         base = f"/proc/{pid}"
         if make_exe and not os.path.exists(self.root + exe):
             self.write(exe, "inert")
         self.link(f"{base}/exe", self.root + exe)
+        self.link(f"{base}/root", self.root + root)
+        self.link(f"{base}/cwd", self.root + "/home/sam")
         os.makedirs(self.root + base + "/fd")
         for number, device in enumerate(devices, 3):
             self.link(f"{base}/fd/{number}", device)

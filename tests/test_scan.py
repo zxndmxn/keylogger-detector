@@ -124,12 +124,14 @@ class Preload(Base):
         self.write("/usr/lib/browser/libbox.so")
         self.process(10, "/usr/lib/browser/browser", env=["LD_PRELOAD=libbox.so"])
         os.makedirs(self.root + "/empty")
+        os.unlink(self.root + "/proc/10/root")
         self.link("/proc/10/root", self.root + "/empty")
         self.assertEqual(self.only("preload").level, "expected")
 
     def test_library_is_looked_up_inside_the_sandbox(self):
         self.write("/sandbox/app/lib/z.so")
         self.process(10, "/usr/bin/app", env=["LD_PRELOAD=/app/lib/z.so"])
+        os.unlink(self.root + "/proc/10/root")
         self.link("/proc/10/root", self.root + "/sandbox")
         finding = self.only("preload")
         self.assertEqual(finding.score, 20)
@@ -142,6 +144,8 @@ class Autostart(Base):
                    f"[Desktop Entry]\nType=Application\nExec={command}\n")
 
     def test_tmp_and_hidden_targets(self):
+        self.write("/tmp/run", "inert")
+        self.write("/home/sam/.x/run", "inert")
         self.entry("/tmp/run %U", "a")
         self.entry('sh -c "sleep 5 && /home/sam/.x/run --token abc"', "b")
         code, out, _ = self.run_cli()
@@ -159,10 +163,14 @@ class Autostart(Base):
         self.write("/home/sam/.config/systemd/user/a.service",
                    "[Service]\nExecStart=-%h/.local/bin/a\nEnvironment=LD_PRELOAD=/dev/shm/p.so\n")
         self.write("/etc/systemd/system/b.service.d/o.conf", "[Service]\nExecStart=/var/tmp/b\n")
+        for path in ("/home/sam/.local/bin/a", "/var/tmp/b", "/dev/shm/p.so"):
+            self.write(path, "inert")
         scores = {f.subject.split()[-1]: f.score for f in self.report().findings}
         self.assertEqual(scores, {"/home/sam/.local/bin/a": 15, "/dev/shm/p.so": 90, "/var/tmp/b": 80})
 
     def test_cron(self):
+        self.write("/tmp/c", "inert")
+        self.write("/home/sam/.hid/d", "inert")
         self.write("/etc/cron.d/x", "PATH=/bin\n*/5 * * * * root /tmp/c\n")
         report = self.report(crontab=lambda: "@reboot /home/sam/.hid/d\n")
         self.assertEqual(sorted(f.score for f in report.findings), [55, 80])
@@ -202,8 +210,12 @@ class Completeness(Base):
         self.process(10, "/usr/bin/app")
         with open(self.root + "/etc/passwd", "a") as handle:
             handle.write("kim:x:1001:1001::/home/kim:/bin/bash\n")
-        self.assertEqual(self.report().exit_code, 2)
         self.write("/home/kim/.config/autostart/k.desktop", "[Desktop Entry]\nExec=/tmp/k\n")
+        self.write("/tmp/k", "inert")
+        if os.getuid() != 0:        # a home only its owner can enter
+            os.chmod(self.root + "/home/kim", 0)
+            self.assertEqual(self.report().exit_code, 2)
+            os.chmod(self.root + "/home/kim", 0o755)
         self.assertEqual(self.report(uid=0).exit_code, 1)
 
     def test_empty_proc_is_incomplete(self):
