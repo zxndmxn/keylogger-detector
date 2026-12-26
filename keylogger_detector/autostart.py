@@ -175,7 +175,7 @@ def environment_file(text):
 def unit_commands(text):
     """(command lines, preloads, working folder, environment files) of a unit."""
     lines, libraries, folder, files = [], [], "", []
-    text = re.sub(r"(?m)^\s*[#;].*\n?", "", text.lstrip("\ufeff"))    # also inside continued lines
+    text = re.sub(r"(?m)^[^\S\n]*[#;].*\n?", "", text.lstrip("\ufeff"))    # also inside continued lines
     for line in re.sub(r"\\\n", " ", text).splitlines():
         key, _, value = line.strip().partition("=")
         key, value = key.strip(), value.strip()
