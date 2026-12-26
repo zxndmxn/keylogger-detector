@@ -34,6 +34,17 @@ Not checked
 
 Linux, Python 3.12+, no third-party packages.
 
+```sh
+release=https://github.com/zxndmxn/keylogger-detector/releases/download/v0.1.3
+curl -fsSLO "$release/keylogger-detector-0.1.3.tar.gz"
+curl -fsSLO "$release/SHA256SUMS"
+sha256sum -c SHA256SUMS
+pipx install ./keylogger-detector-0.1.3.tar.gz
+keylogger-detector --version
+```
+
+### Run from a checkout
+
 ```
 git clone https://github.com/zxndmxn/keylogger-detector
 cd keylogger-detector
